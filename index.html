@@ -1,0 +1,1770 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Planting Different Flowers</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #1a1a2e; overflow: hidden; font-family: 'Segoe UI', sans-serif; touch-action: none; }
+canvas { display: block; width: 100vw; height: 100vh; }
+#ui-overlay {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+  background: rgba(0,0,0,0.3); backdrop-filter: blur(4px);
+  padding: 6px 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+#game-title { color: #f8e8d0; font-size: 16px; font-weight: bold; margin-right: 10px; }
+.btn {
+  background: rgba(255,255,255,0.15); color: #fff; border: 1px solid rgba(255,255,255,0.25);
+  border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+}
+.btn:hover { background: rgba(255,255,255,0.25); }
+.btn.active { background: rgba(255,200,100,0.4); border-color: #f0c060; }
+#bottom-bar {
+  position: fixed; bottom: 0; left: 0; right: 0; z-index: 10;
+  background: rgba(0,0,0,0.3); backdrop-filter: blur(4px);
+  padding: 6px 10px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center;
+}
+#info-panel {
+  position: fixed; top: 40px; right: 8px; z-index: 10;
+  background: rgba(0,0,0,0.3); backdrop-filter: blur(4px);
+  border-radius: 8px; padding: 8px 12px; color: #f8e8d0; font-size: 11px;
+  line-height: 1.6;
+}
+#selector-panel {
+  position: fixed; bottom: 45px; left: 0; right: 0; z-index: 10;
+  display: none; justify-content: center; gap: 6px; padding: 8px; flex-wrap: wrap;
+  background: rgba(0,0,0,0.4); backdrop-filter: blur(4px);
+}
+.selector-btn {
+  background: rgba(255,255,255,0.12); color: #fff; border: 1px solid rgba(255,255,255,0.2);
+  border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; text-align: center;
+}
+.selector-btn:hover { background: rgba(255,255,255,0.25); }
+.selector-btn.selected { background: rgba(255,200,100,0.35); border-color: #f0c060; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="ui-overlay">
+  <div id="game-title">Planting Different Flowers</div>
+  <button class="btn" id="btn-scene" onclick="toggleScene()">Go Outside</button>
+  <button class="btn" id="btn-table-style" onclick="openSelector('table')">Table</button>
+</div>
+
+<div id="bottom-bar">
+  <button class="btn" id="btn-pot" onclick="setTool('pot')">Add Pot</button>
+  <button class="btn" id="btn-seed" onclick="openSelector('seed')">Plant Seed</button>
+  <button class="btn" id="btn-water" onclick="setTool('water')">Water</button>
+  <button class="btn" id="btn-transplant" onclick="setTool('transplant')">Transplant</button>
+  <button class="btn" id="btn-remove" onclick="setTool('remove')">Remove</button>
+  <button class="btn" id="btn-pot-style" onclick="openSelector('potStyle')">Pot Style</button>
+</div>
+
+<div id="info-panel">
+  <div id="info-time">Morning</div>
+  <div id="info-season">Spring</div>
+  <div id="info-weather">Clear</div>
+</div>
+
+<div id="selector-panel"></div>
+
+<script>
+// ============ CANVAS SETUP ============
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+resize();
+window.addEventListener('resize', resize);
+
+// ============ AUDIO ============
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+let audioCtx = null;
+function ensureAudio() { if (!audioCtx) audioCtx = new AudioCtx(); }
+
+function playTone(freq, dur, type, vol) {
+  if (!audioCtx) return;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = type || 'sine';
+  o.frequency.value = freq;
+  g.gain.value = vol || 0.08;
+  g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start(); o.stop(audioCtx.currentTime + dur);
+}
+
+function playWaterSound() { playTone(600, 0.15, 'sine', 0.06); setTimeout(() => playTone(500, 0.12, 'sine', 0.05), 80); }
+function playPlantSound() { playTone(440, 0.2, 'triangle', 0.07); }
+function playBloomSound() { playTone(660, 0.3, 'sine', 0.08); setTimeout(() => playTone(880, 0.3, 'sine', 0.06), 150); }
+function playPickSound() { playTone(520, 0.15, 'triangle', 0.06); }
+function playRainDrop() { playTone(800 + Math.random() * 400, 0.08, 'sine', 0.02); }
+
+// ============ GAME STATE ============
+let currentScene = 'indoor'; // indoor, outdoor
+let currentTool = null;
+let currentSelectorType = null;
+let selectedCharacter = 'cat';
+let selectedTableStyle = 'wooden';
+let selectedPotStyle = 'terracotta';
+let selectedSeed = 'tulip';
+let selectedPotSlot = -1;
+
+// Pot dragging
+let dragging = { active: false, potIndex: -1, startX: 0, startY: 0, currentX: 0, currentY: 0 };
+
+// Clock interaction
+let clockDragging = false;
+let timeAutoAdvance = true; // stops auto-advance when user sets clock
+
+// Time system: 0-1 represents full day cycle, advances ~1 full day per 3 minutes
+let gameTime = 0.25; // start at morning
+let season = 0; // 0=spring, 1=summer, 2=autumn, 3=winter
+let seasonTimer = 0;
+const SEASON_DURATION = 300000; // 5 minutes per season
+
+// Weather
+let weather = { type: 'clear', raindrops: [], cloudAlpha: 0, nextChange: 30000 };
+
+// Pots on table (up to 6)
+let pots = [];
+const MAX_POTS = 6;
+
+// Outdoor garden bed
+let gardenBed = []; // { x, y, flower, growth, watered, waterLevel }
+const GARDEN_COLS = 4;
+const GARDEN_ROWS = 3;
+
+// Particles
+let particles = [];
+
+// ============ DATA ============
+const TABLE_STYLES = {
+  wooden:  { name: 'Wooden',  topColor: '#8B6914', frontColor: '#6B4F12', legColor: '#5a3e0e', emoji: '🪵' },
+  marble:  { name: 'Marble',  topColor: '#e8e0d4', frontColor: '#c8c0b4', legColor: '#a8a098', emoji: '🪨' },
+  blue:    { name: 'Blue',    topColor: '#4a8bb5', frontColor: '#3a7ba5', legColor: '#2a6b95', emoji: '🔵' },
+  pink:    { name: 'Pink',    topColor: '#e8a0b0', frontColor: '#d890a0', legColor: '#c88090', emoji: '🩷' },
+  mosaic:  { name: 'Mosaic',  topColor: '#c4956a', frontColor: '#a47a55', legColor: '#846040', emoji: '🎨' },
+};
+
+const POT_STYLES = {
+  terracotta: { name: 'Terracotta', color: '#c4663a', rimColor: '#d4764a', emoji: '🏺' },
+  white:      { name: 'White',      color: '#e8e4e0', rimColor: '#f0ece8', emoji: '⬜' },
+  blue:       { name: 'Blue Glaze', color: '#4a7ab5', rimColor: '#5a8ac5', emoji: '🔵' },
+  rainbow:    { name: 'Rainbow',    color: '#e06070', rimColor: '#f07080', emoji: '🌈' },
+  wood:       { name: 'Wood',       color: '#8a6530', rimColor: '#9a7540', emoji: '🪴' },
+};
+
+const FLOWERS = {
+  tulip:    { name: 'Tulip',    emoji: '🌷', petalColor: '#e74c3c', stemColor: '#27ae60', petalColor2: '#ff6b81' },
+  sunflower:{ name: 'Sunflower',emoji: '🌻', petalColor: '#f1c40f', stemColor: '#27ae60', petalColor2: '#e67e22', centerColor: '#5d4037' },
+  rose:     { name: 'Rose',     emoji: '🌹', petalColor: '#c0392b', stemColor: '#1e8449', petalColor2: '#e74c3c' },
+  cherry:   { name: 'Cherry Blossom', emoji: '🌸', petalColor: '#f8a5c2', stemColor: '#27ae60', petalColor2: '#f78fb3' },
+  daisy:    { name: 'Daisy',    emoji: '💐', petalColor: '#fff', stemColor: '#27ae60', petalColor2: '#ecf0f1', centerColor: '#f1c40f' },
+  lavender: { name: 'Lavender', emoji: '🪻', petalColor: '#9b59b6', stemColor: '#27ae60', petalColor2: '#8e44ad' },
+  hibiscus: { name: 'Hibiscus', emoji: '🌺', petalColor: '#e84393', stemColor: '#27ae60', petalColor2: '#fd79a8' },
+  lily:     { name: 'Lily',     emoji: '💮', petalColor: '#f5f6fa', stemColor: '#27ae60', petalColor2: '#dfe6e9' },
+};
+
+const CHARACTERS = {
+  cat:    { name: 'Cat',    emoji: '🐱' },
+  pup:    { name: 'Pup',    emoji: '🐶' },
+  dad:    { name: 'Dad',    emoji: '👨' },
+  mom:    { name: 'Mom',    emoji: '👩' },
+  sister: { name: 'Sister', emoji: '👧' },
+  baby:   { name: 'Baby',   emoji: '👶' },
+};
+
+const SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'];
+const SEASON_COLORS = {
+  tree: ['#27ae60', '#1e8449', '#e67e22', '#95a5a6'],
+  leaves: ['#2ecc71', '#27ae60', '#d35400', '#bdc3c7'],
+  ground: ['#7dcea0', '#58d68d', '#dc7633', '#ecf0f1'],
+};
+
+// ============ HELPERS ============
+function lerp(a, b, t) { return a + (b - a) * t; }
+function lerpColor(c1, c2, t) {
+  const r1 = parseInt(c1.slice(1,3),16), g1 = parseInt(c1.slice(3,5),16), b1 = parseInt(c1.slice(5,7),16);
+  const r2 = parseInt(c2.slice(1,3),16), g2 = parseInt(c2.slice(3,5),16), b2 = parseInt(c2.slice(5,7),16);
+  const r = Math.round(lerp(r1,r2,t)), g = Math.round(lerp(g1,g2,t)), b = Math.round(lerp(b1,b2,t));
+  return `rgb(${r},${g},${b})`;
+}
+
+function addParticles(x, y, color, count, vy) {
+  for (let i = 0; i < count; i++) {
+    particles.push({ x, y, vx: (Math.random()-0.5)*2, vy: (vy||0) + (Math.random()-0.5)*2-1, life: 30+Math.random()*20, color, size: 2+Math.random()*2 });
+  }
+}
+
+// ============ SKY SYSTEM ============
+function getSkyColor(time) {
+  // time: 0=midnight, 0.25=dawn, 0.5=noon, 0.75=dusk
+  if (time < 0.2) return lerpColor('#0a0a2a', '#1a1a3a', time/0.2); // night
+  if (time < 0.3) return lerpColor('#1a1a3a', '#e8956a', (time-0.2)/0.1); // dawn
+  if (time < 0.4) return lerpColor('#e8956a', '#5dade2', (time-0.3)/0.1); // morning
+  if (time < 0.6) return '#5dade2'; // midday
+  if (time < 0.7) return lerpColor('#5dade2', '#e8956a', (time-0.6)/0.1); // afternoon
+  if (time < 0.8) return lerpColor('#e8956a', '#4a2060', (time-0.7)/0.1); // dusk
+  return lerpColor('#4a2060', '#0a0a2a', (time-0.8)/0.2); // night
+}
+
+function getSunY(time) {
+  // Sun visible from 0.25 to 0.75
+  if (time < 0.25 || time > 0.75) return -100;
+  const t = (time - 0.25) / 0.5; // 0 to 1
+  return -Math.sin(t * Math.PI); // arc: -1 at noon, 0 at horizon
+}
+
+function getLightLevel(time) {
+  if (time < 0.2) return 0.15;
+  if (time < 0.3) return lerp(0.15, 0.6, (time-0.2)/0.1);
+  if (time < 0.4) return lerp(0.6, 1.0, (time-0.3)/0.1);
+  if (time < 0.6) return 1.0;
+  if (time < 0.7) return lerp(1.0, 0.6, (time-0.6)/0.1);
+  if (time < 0.8) return lerp(0.6, 0.2, (time-0.7)/0.1);
+  return lerp(0.2, 0.15, (time-0.8)/0.2);
+}
+
+function getTimeOfDayName(time) {
+  if (time < 0.2) return 'Night';
+  if (time < 0.3) return 'Dawn';
+  if (time < 0.4) return 'Morning';
+  if (time < 0.6) return 'Midday';
+  if (time < 0.7) return 'Afternoon';
+  if (time < 0.8) return 'Dusk';
+  return 'Night';
+}
+
+// ============ DRAW SKY & WINDOW ============
+function drawWindow(x, y, w, h) {
+  const skyColor = getSkyColor(gameTime);
+  const sunNorm = getSunY(gameTime);
+  const si = season;
+
+  // Window background (sky)
+  ctx.fillStyle = skyColor;
+  ctx.fillRect(x, y, w, h);
+
+  // Sun or Moon
+  if (gameTime >= 0.25 && gameTime <= 0.75) {
+    const sunX = x + w * ((gameTime - 0.25) / 0.5);
+    const sunY = y + h * 0.5 + sunNorm * h * 0.4;
+    ctx.fillStyle = '#f9ca24';
+    ctx.beginPath(); ctx.arc(sunX, sunY, 18, 0, Math.PI*2); ctx.fill();
+    // Sun glow
+    ctx.save(); ctx.globalAlpha = 0.3;
+    ctx.fillStyle = '#f9ca24';
+    ctx.beginPath(); ctx.arc(sunX, sunY, 28, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  } else {
+    const moonT = gameTime < 0.25 ? (gameTime + 0.25) / 0.5 : (gameTime - 0.75) / 0.5;
+    const moonX = x + w * moonT;
+    const moonY = y + h * 0.3;
+    ctx.fillStyle = '#ecf0f1';
+    ctx.beginPath(); ctx.arc(moonX, moonY, 12, 0, Math.PI*2); ctx.fill();
+    // Stars
+    ctx.fillStyle = '#fff';
+    for (let i = 0; i < 8; i++) {
+      const sx = x + ((i * 37 + 13) % w);
+      const sy = y + ((i * 23 + 7) % (h * 0.5));
+      ctx.beginPath(); ctx.arc(sx, sy, 1, 0, Math.PI*2); ctx.fill();
+    }
+  }
+
+  // Clouds
+  if (weather.type !== 'clear') {
+    ctx.save(); ctx.globalAlpha = weather.type === 'rain' ? 0.6 : 0.4;
+    ctx.fillStyle = '#95a5a6';
+    for (let i = 0; i < 3; i++) {
+      const cx = x + 20 + i * (w/3);
+      const cy = y + 20 + i * 8;
+      ctx.beginPath(); ctx.arc(cx, cy, 20, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx+15, cy-5, 15, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx+25, cy+2, 18, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Rain on window
+  if (weather.type === 'rain') {
+    ctx.strokeStyle = 'rgba(100,149,237,0.5)';
+    ctx.lineWidth = 1;
+    weather.raindrops.forEach(r => {
+      if (r.x > x && r.x < x+w && r.y > y && r.y < y+h) {
+        ctx.beginPath(); ctx.moveTo(r.x, r.y); ctx.lineTo(r.x-0.5, r.y+6); ctx.stroke();
+      }
+    });
+  }
+
+  // Ground/trees through window
+  const groundY = y + h * 0.7;
+  ctx.fillStyle = SEASON_COLORS.ground[si];
+  ctx.fillRect(x, groundY, w, h - (groundY - y));
+
+  // Trees
+  const treeColor = SEASON_COLORS.tree[si];
+  const leafColor = SEASON_COLORS.leaves[si];
+  for (let i = 0; i < 3; i++) {
+    const tx = x + 30 + i * (w/3);
+    const ty = groundY;
+    // Trunk
+    ctx.fillStyle = '#5d4037';
+    ctx.fillRect(tx - 3, ty - 30, 6, 30);
+    // Canopy
+    if (si !== 3) { // no leaves in winter
+      ctx.fillStyle = treeColor;
+      ctx.beginPath(); ctx.arc(tx, ty - 35, 18, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = leafColor;
+      ctx.beginPath(); ctx.arc(tx + 8, ty - 30, 14, 0, Math.PI*2); ctx.fill();
+    }
+    // Snow on trees in winter
+    if (si === 3) {
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(tx, ty - 32, 10, 0, Math.PI*2); ctx.fill();
+    }
+  }
+
+  // Snow on ground in winter
+  if (si === 3) {
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(x, groundY + 2, w, h - (groundY - y) - 2);
+  }
+
+  // Window frame
+  ctx.strokeStyle = '#5d4037';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(x, y, w, h);
+  // Cross bars
+  ctx.beginPath();
+  ctx.moveTo(x + w/2, y); ctx.lineTo(x + w/2, y + h);
+  ctx.moveTo(x, y + h/2); ctx.lineTo(x + w, y + h/2);
+  ctx.stroke();
+  // Sill
+  ctx.fillStyle = '#6d5037';
+  ctx.fillRect(x - 8, y + h, w + 16, 10);
+}
+
+// ============ DRAW TABLE ============
+function drawTable(tableY) {
+  const W = canvas.width;
+  const style = TABLE_STYLES[selectedTableStyle];
+  const tableW = Math.min(W * 0.85, 700);
+  const tableX = (W - tableW) / 2;
+  const tableH = 18;
+  const legH = 80;
+
+  // Table top
+  ctx.fillStyle = style.topColor;
+  ctx.fillRect(tableX, tableY, tableW, tableH);
+
+  // Table top highlight
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillRect(tableX, tableY, tableW, 4);
+
+  // Mosaic pattern
+  if (selectedTableStyle === 'mosaic') {
+    const colors = ['#e74c3c','#3498db','#2ecc71','#f1c40f','#9b59b6'];
+    for (let i = 0; i < tableW; i += 16) {
+      ctx.fillStyle = colors[Math.floor(i/16) % colors.length];
+      ctx.globalAlpha = 0.3;
+      ctx.fillRect(tableX + i, tableY + 4, 14, 10);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Front face
+  ctx.fillStyle = style.frontColor;
+  ctx.fillRect(tableX, tableY + tableH, tableW, 8);
+
+  // Legs
+  ctx.fillStyle = style.legColor;
+  ctx.fillRect(tableX + 10, tableY + tableH + 8, 8, legH);
+  ctx.fillRect(tableX + tableW - 18, tableY + tableH + 8, 8, legH);
+
+  return { x: tableX, y: tableY, w: tableW, h: tableH };
+}
+
+// ============ DRAW POT ============
+function drawPot(x, y, pot, isSelected) {
+  const style = POT_STYLES[pot.style];
+  const potW = 48;
+  const potH = 42;
+  const rimH = 6;
+
+  // Pot body (trapezoid)
+  ctx.fillStyle = style.color;
+  ctx.beginPath();
+  ctx.moveTo(x - potW/2 + 6, y);
+  ctx.lineTo(x + potW/2 - 6, y);
+  ctx.lineTo(x + potW/2 - 12, y + potH);
+  ctx.lineTo(x - potW/2 + 12, y + potH);
+  ctx.closePath();
+  ctx.fill();
+
+  // Rainbow pot stripes
+  if (pot.style === 'rainbow') {
+    const rainbowColors = ['#e74c3c','#e67e22','#f1c40f','#2ecc71','#3498db','#9b59b6'];
+    for (let i = 0; i < rainbowColors.length; i++) {
+      ctx.fillStyle = rainbowColors[i];
+      ctx.globalAlpha = 0.5;
+      ctx.fillRect(x - potW/2 + 8, y + rimH + i * 5, potW - 16, 5);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Rim
+  ctx.fillStyle = style.rimColor;
+  ctx.fillRect(x - potW/2 + 3, y - rimH, potW - 6, rimH + 2);
+
+  // Soil
+  if (pot.seed || pot.growth > 0) {
+    const soilColor = pot.watered ? '#3e2723' : '#5d4037';
+    ctx.fillStyle = soilColor;
+    ctx.beginPath();
+    ctx.ellipse(x, y + 2, potW/2 - 8, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Water level indicator
+  if (pot.seed && pot.waterLevel > 0) {
+    ctx.fillStyle = 'rgba(52,152,219,0.4)';
+    const wh = Math.min(pot.waterLevel * 4, potH - 10);
+    ctx.fillRect(x - potW/2 + 14, y + potH - wh, potW - 28, wh);
+  }
+
+  // Flower cluster
+  if (pot.seed && pot.growth > 0) {
+    // Main flower
+    drawFlower(x, y - 5, pot.seed, pot.growth, pot.wilting);
+    // Extra flowers at bloom stage (cluster!)
+    if (pot.growth >= 3) {
+      drawFlower(x - 10, y - 2, pot.seed, pot.growth, pot.wilting);
+      drawFlower(x + 10, y - 3, pot.seed, pot.growth, pot.wilting);
+    } else if (pot.growth >= 2) {
+      drawFlower(x - 8, y - 1, pot.seed, Math.max(1, pot.growth - 1), pot.wilting);
+    }
+  }
+
+  // Selection highlight
+  if (isSelected) {
+    ctx.strokeStyle = '#f9ca24';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x - potW/2 - 2, y - rimH - 2, potW + 4, potH + rimH + 4);
+  }
+}
+
+// ============ DRAW FLOWER ============
+function drawFlower(x, baseY, type, growth, wilting) {
+  const f = FLOWERS[type];
+  if (!f) return;
+  const wiltAngle = wilting ? 0.3 : 0;
+
+  ctx.save();
+  if (wilting) {
+    ctx.translate(x, baseY);
+    ctx.rotate(wiltAngle);
+    ctx.translate(-x, -baseY);
+  }
+
+  if (growth >= 1) {
+    // Stem
+    const stemH = growth === 1 ? 15 : growth === 2 ? 28 : 40;
+    ctx.strokeStyle = f.stemColor;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(x, baseY);
+    ctx.lineTo(x, baseY - stemH);
+    ctx.stroke();
+
+    // Leaves (stage 2+)
+    if (growth >= 2) {
+      ctx.fillStyle = f.stemColor;
+      // Left leaf
+      ctx.beginPath();
+      ctx.ellipse(x - 6, baseY - stemH * 0.4, 5, 3, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+      // Right leaf
+      ctx.beginPath();
+      ctx.ellipse(x + 6, baseY - stemH * 0.6, 5, 3, 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Bud (stage 2)
+    if (growth === 2) {
+      ctx.fillStyle = f.petalColor;
+      ctx.beginPath();
+      ctx.ellipse(x, baseY - stemH, 4, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Full bloom (stage 3)
+    if (growth >= 3) {
+      const topY = baseY - stemH;
+      drawFlowerHead(x, topY, type, f);
+    }
+  }
+
+  // Seed (stage 0 - just planted)
+  if (growth === 0) {
+    ctx.fillStyle = '#5d4037';
+    ctx.beginPath();
+    ctx.ellipse(x, baseY - 3, 3, 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawFlowerHead(x, y, type, f) {
+  switch(type) {
+    case 'tulip':
+      // Cup shape
+      ctx.fillStyle = f.petalColor;
+      ctx.beginPath();
+      ctx.moveTo(x - 8, y); ctx.quadraticCurveTo(x - 10, y - 14, x, y - 16);
+      ctx.quadraticCurveTo(x + 10, y - 14, x + 8, y);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = f.petalColor2;
+      ctx.beginPath();
+      ctx.moveTo(x - 4, y); ctx.quadraticCurveTo(x, y - 14, x + 4, y);
+      ctx.closePath(); ctx.fill();
+      break;
+    case 'sunflower':
+      // Petals around center
+      ctx.fillStyle = f.petalColor;
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.ellipse(x + Math.cos(a)*8, y + Math.sin(a)*8, 5, 3, a, 0, Math.PI*2);
+        ctx.fill();
+      }
+      ctx.fillStyle = f.centerColor;
+      ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI*2); ctx.fill();
+      break;
+    case 'rose':
+      // Layered circles
+      for (let i = 3; i >= 0; i--) {
+        ctx.fillStyle = i % 2 === 0 ? f.petalColor : f.petalColor2;
+        ctx.beginPath(); ctx.arc(x + (i-1.5)*2, y - i*2, 6 - i, 0, Math.PI*2); ctx.fill();
+      }
+      break;
+    case 'cherry':
+      // 5 soft petals
+      ctx.fillStyle = f.petalColor;
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2 - Math.PI/2;
+        ctx.beginPath();
+        ctx.arc(x + Math.cos(a)*5, y + Math.sin(a)*5, 5, 0, Math.PI*2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#f8e8d0';
+      ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI*2); ctx.fill();
+      break;
+    case 'daisy':
+      ctx.fillStyle = f.petalColor;
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.ellipse(x + Math.cos(a)*7, y + Math.sin(a)*7, 4, 2.5, a, 0, Math.PI*2);
+        ctx.fill();
+      }
+      ctx.fillStyle = f.centerColor;
+      ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI*2); ctx.fill();
+      break;
+    case 'lavender':
+      // Spike of small buds
+      ctx.fillStyle = f.petalColor;
+      for (let i = 0; i < 6; i++) {
+        ctx.beginPath();
+        ctx.arc(x + (i%2===0?-2:2), y - i*3, 3, 0, Math.PI*2);
+        ctx.fill();
+      }
+      break;
+    case 'hibiscus':
+      // Large tropical petals
+      ctx.fillStyle = f.petalColor;
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2 - Math.PI/2;
+        ctx.beginPath();
+        ctx.ellipse(x + Math.cos(a)*6, y + Math.sin(a)*6, 7, 4, a, 0, Math.PI*2);
+        ctx.fill();
+      }
+      // Stamen
+      ctx.strokeStyle = '#f1c40f';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y-10); ctx.stroke();
+      ctx.fillStyle = '#e67e22';
+      ctx.beginPath(); ctx.arc(x, y-10, 2, 0, Math.PI*2); ctx.fill();
+      break;
+    case 'lily':
+      // Elegant pointed petals
+      ctx.fillStyle = f.petalColor;
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.ellipse(x + Math.cos(a)*6, y + Math.sin(a)*6, 6, 3, a, 0, Math.PI*2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#a8e6a3';
+      ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI*2); ctx.fill();
+      break;
+  }
+}
+
+// ============ DRAW CHARACTER ============
+function drawCharacter(x, y, breathOffset) {
+  const ch = selectedCharacter;
+  ctx.save();
+
+  switch(ch) {
+    case 'cat':
+      // Body
+      ctx.fillStyle = '#e67e22';
+      ctx.beginPath(); ctx.ellipse(x, y, 14, 12, 0, 0, Math.PI*2); ctx.fill();
+      // Head
+      ctx.beginPath(); ctx.arc(x, y - 16 + breathOffset, 10, 0, Math.PI*2); ctx.fill();
+      // Ears
+      ctx.beginPath();
+      ctx.moveTo(x-8, y-22+breathOffset); ctx.lineTo(x-4, y-30+breathOffset); ctx.lineTo(x, y-22+breathOffset);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(x+8, y-22+breathOffset); ctx.lineTo(x+4, y-30+breathOffset); ctx.lineTo(x, y-22+breathOffset);
+      ctx.fill();
+      // Eyes
+      ctx.fillStyle = '#2c3e50';
+      ctx.beginPath(); ctx.ellipse(x-4, y-17+breathOffset, 2, 2.5, 0, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(x+4, y-17+breathOffset, 2, 2.5, 0, 0, Math.PI*2); ctx.fill();
+      // Nose
+      ctx.fillStyle = '#f8a5c2';
+      ctx.beginPath(); ctx.arc(x, y-13+breathOffset, 1.5, 0, Math.PI*2); ctx.fill();
+      // Whiskers
+      ctx.strokeStyle = '#555';
+      ctx.lineWidth = 0.5;
+      ctx.beginPath(); ctx.moveTo(x-3,y-13+breathOffset); ctx.lineTo(x-14,y-15+breathOffset); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x-3,y-12+breathOffset); ctx.lineTo(x-14,y-11+breathOffset); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x+3,y-13+breathOffset); ctx.lineTo(x+14,y-15+breathOffset); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x+3,y-12+breathOffset); ctx.lineTo(x+14,y-11+breathOffset); ctx.stroke();
+      // Tail
+      ctx.strokeStyle = '#e67e22';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x+12,y+2); ctx.quadraticCurveTo(x+25,y-10,x+20,y-20); ctx.stroke();
+      break;
+
+    case 'pup':
+      // Body
+      ctx.fillStyle = '#a0522d';
+      ctx.beginPath(); ctx.ellipse(x, y, 16, 12, 0, 0, Math.PI*2); ctx.fill();
+      // Head
+      ctx.beginPath(); ctx.arc(x, y - 16 + breathOffset, 12, 0, Math.PI*2); ctx.fill();
+      // Ears (floppy)
+      ctx.beginPath();
+      ctx.ellipse(x-10, y-12+breathOffset, 5, 8, -0.3, 0, Math.PI*2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(x+10, y-12+breathOffset, 5, 8, 0.3, 0, Math.PI*2);
+      ctx.fill();
+      // Eyes
+      ctx.fillStyle = '#2c3e50';
+      ctx.beginPath(); ctx.arc(x-4, y-18+breathOffset, 2.5, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+4, y-18+breathOffset, 2.5, 0, Math.PI*2); ctx.fill();
+      // Eye shine
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(x-3, y-19+breathOffset, 1, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+5, y-19+breathOffset, 1, 0, Math.PI*2); ctx.fill();
+      // Nose
+      ctx.fillStyle = '#2c3e50';
+      ctx.beginPath(); ctx.ellipse(x, y-13+breathOffset, 3, 2, 0, 0, Math.PI*2); ctx.fill();
+      // Tongue
+      ctx.fillStyle = '#f8a5c2';
+      ctx.beginPath(); ctx.ellipse(x, y-9+breathOffset, 2.5, 4, 0, 0, Math.PI*2); ctx.fill();
+      // Tail
+      ctx.strokeStyle = '#a0522d'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x+14,y); ctx.quadraticCurveTo(x+28,y-15+breathOffset*2,x+22,y-22); ctx.stroke();
+      break;
+
+    case 'dad':
+      // Body
+      ctx.fillStyle = '#3498db';
+      ctx.fillRect(x-14, y-10, 28, 35);
+      // Head
+      ctx.fillStyle = '#f0c8a0';
+      ctx.beginPath(); ctx.arc(x, y-22+breathOffset, 14, 0, Math.PI*2); ctx.fill();
+      // Hair
+      ctx.fillStyle = '#5d4037';
+      ctx.beginPath();
+      ctx.arc(x, y-26+breathOffset, 14, Math.PI, Math.PI*2);
+      ctx.fill();
+      // Eyes
+      ctx.fillStyle = '#2c3e50';
+      ctx.beginPath(); ctx.arc(x-5, y-22+breathOffset, 2, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+5, y-22+breathOffset, 2, 0, Math.PI*2); ctx.fill();
+      // Smile
+      ctx.strokeStyle = '#c0392b'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y-17+breathOffset, 5, 0.1, Math.PI-0.1); ctx.stroke();
+      // Arms
+      ctx.fillStyle = '#3498db';
+      ctx.fillRect(x-20, y-8, 8, 20);
+      ctx.fillRect(x+12, y-8, 8, 20);
+      // Hands
+      ctx.fillStyle = '#f0c8a0';
+      ctx.beginPath(); ctx.arc(x-16, y+14, 4, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+16, y+14, 4, 0, Math.PI*2); ctx.fill();
+      break;
+
+    case 'mom':
+      // Body (dress)
+      ctx.fillStyle = '#9b59b6';
+      ctx.beginPath();
+      ctx.moveTo(x-10, y-10); ctx.lineTo(x+10, y-10);
+      ctx.lineTo(x+16, y+25); ctx.lineTo(x-16, y+25);
+      ctx.closePath(); ctx.fill();
+      // Head
+      ctx.fillStyle = '#f0c8a0';
+      ctx.beginPath(); ctx.arc(x, y-22+breathOffset, 13, 0, Math.PI*2); ctx.fill();
+      // Hair
+      ctx.fillStyle = '#5d4037';
+      ctx.beginPath();
+      ctx.arc(x, y-25+breathOffset, 14, Math.PI*0.8, Math.PI*2.2);
+      ctx.fill();
+      // Long hair sides
+      ctx.fillRect(x-14, y-22+breathOffset, 4, 20);
+      ctx.fillRect(x+10, y-22+breathOffset, 4, 20);
+      // Eyes
+      ctx.fillStyle = '#2c3e50';
+      ctx.beginPath(); ctx.arc(x-4, y-23+breathOffset, 2, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+4, y-23+breathOffset, 2, 0, Math.PI*2); ctx.fill();
+      // Smile
+      ctx.strokeStyle = '#c0392b'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y-17+breathOffset, 4, 0.2, Math.PI-0.2); ctx.stroke();
+      break;
+
+    case 'sister':
+      // Body
+      ctx.fillStyle = '#e84393';
+      ctx.fillRect(x-10, y-5, 20, 25);
+      // Head
+      ctx.fillStyle = '#f0c8a0';
+      ctx.beginPath(); ctx.arc(x, y-15+breathOffset, 11, 0, Math.PI*2); ctx.fill();
+      // Hair with pigtails
+      ctx.fillStyle = '#f39c12';
+      ctx.beginPath(); ctx.arc(x, y-18+breathOffset, 12, Math.PI*0.85, Math.PI*2.15); ctx.fill();
+      // Pigtails
+      ctx.beginPath(); ctx.arc(x-13, y-12+breathOffset, 5, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+13, y-12+breathOffset, 5, 0, Math.PI*2); ctx.fill();
+      // Hair ties
+      ctx.fillStyle = '#e84393';
+      ctx.beginPath(); ctx.arc(x-11, y-16+breathOffset, 2, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+11, y-16+breathOffset, 2, 0, Math.PI*2); ctx.fill();
+      // Eyes
+      ctx.fillStyle = '#2c3e50';
+      ctx.beginPath(); ctx.arc(x-3, y-16+breathOffset, 2, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+3, y-16+breathOffset, 2, 0, Math.PI*2); ctx.fill();
+      // Smile
+      ctx.strokeStyle = '#c0392b'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y-11+breathOffset, 3, 0.2, Math.PI-0.2); ctx.stroke();
+      break;
+
+    case 'baby':
+      // Body (onesie)
+      ctx.fillStyle = '#55efc4';
+      ctx.beginPath(); ctx.ellipse(x, y+5, 12, 14, 0, 0, Math.PI*2); ctx.fill();
+      // Head (big!)
+      ctx.fillStyle = '#f0c8a0';
+      ctx.beginPath(); ctx.arc(x, y-12+breathOffset, 13, 0, Math.PI*2); ctx.fill();
+      // Tuft of hair
+      ctx.fillStyle = '#f39c12';
+      ctx.beginPath();
+      ctx.moveTo(x-3, y-24+breathOffset); ctx.quadraticCurveTo(x, y-30+breathOffset, x+3, y-24+breathOffset);
+      ctx.fill();
+      // Big eyes
+      ctx.fillStyle = '#2c3e50';
+      ctx.beginPath(); ctx.arc(x-4, y-13+breathOffset, 3, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+4, y-13+breathOffset, 3, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(x-3, y-14+breathOffset, 1.2, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+5, y-14+breathOffset, 1.2, 0, Math.PI*2); ctx.fill();
+      // Rosy cheeks
+      ctx.fillStyle = 'rgba(248,165,194,0.5)';
+      ctx.beginPath(); ctx.arc(x-7, y-9+breathOffset, 3, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+7, y-9+breathOffset, 3, 0, Math.PI*2); ctx.fill();
+      // Smile
+      ctx.strokeStyle = '#c0392b'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(x, y-7+breathOffset, 3, 0.2, Math.PI-0.2); ctx.stroke();
+      break;
+  }
+
+  // Draw tool in hand
+  if (currentTool === 'water') {
+    const toolX = x + (ch === 'cat' || ch === 'pup' ? 16 : 22);
+    const toolY = y - 5;
+    ctx.fillStyle = '#3498db';
+    ctx.fillRect(toolX, toolY, 8, 12);
+    ctx.fillRect(toolX - 2, toolY - 2, 12, 4);
+    // Spout
+    ctx.fillRect(toolX + 8, toolY + 2, 6, 3);
+  }
+
+  ctx.restore();
+}
+
+// ============ DRAW CLOCK ============
+function getClockLayout() {
+  const W = canvas.width;
+  const H = canvas.height;
+  const winW = Math.min(W * 0.35, 260);
+  const winX = (W - winW) / 2;
+  const clockR = 30;
+  const clockX = winX - clockR - 30;
+  const clockY = H * 0.08 + 40;
+  return { clockX, clockY, clockR };
+}
+
+function drawClock(cx, cy, r) {
+  // Clock body
+  ctx.fillStyle = '#f5f0e8';
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#5d4037';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.stroke();
+
+  // Inner ring
+  ctx.strokeStyle = '#8B6914';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(cx, cy, r - 4, 0, Math.PI*2); ctx.stroke();
+
+  // Hour markers
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+    const inner = r - 8;
+    const outer = r - 4;
+    ctx.strokeStyle = '#5d4037';
+    ctx.lineWidth = i % 3 === 0 ? 2 : 1;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
+    ctx.lineTo(cx + Math.cos(a) * outer, cy + Math.sin(a) * outer);
+    ctx.stroke();
+  }
+
+  // Hour numbers (12, 3, 6, 9)
+  ctx.fillStyle = '#5d4037';
+  ctx.font = 'bold 8px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('12', cx, cy - r + 13);
+  ctx.fillText('3', cx + r - 13, cy);
+  ctx.fillText('6', cx, cy + r - 13);
+  ctx.fillText('9', cx - r + 13, cy);
+
+  // Convert gameTime (0-1) to clock angle
+  // gameTime 0 = midnight = 12 o'clock position
+  const hourAngle = gameTime * Math.PI * 2 - Math.PI / 2;
+  // Minute hand spins faster (12x)
+  const minAngle = (gameTime * 12 % 1) * Math.PI * 2 - Math.PI / 2;
+
+  // Hour hand
+  ctx.strokeStyle = '#2c3e50';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(hourAngle) * (r * 0.5), cy + Math.sin(hourAngle) * (r * 0.5));
+  ctx.stroke();
+
+  // Minute hand
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(minAngle) * (r * 0.7), cy + Math.sin(minAngle) * (r * 0.7));
+  ctx.stroke();
+
+  // Center dot
+  ctx.fillStyle = '#2c3e50';
+  ctx.beginPath(); ctx.arc(cx, cy, 2.5, 0, Math.PI*2); ctx.fill();
+
+  // Hover hint
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.font = '8px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('drag to set time', cx, cy + r + 12);
+}
+
+// ============ DRAW ALL CHARACTERS ============
+function drawAllCharacters(tableX, tableW, tableY, floorY) {
+  const breath = Math.sin(Date.now() / 800) * 1.5;
+  const breathB = Math.sin(Date.now() / 900 + 1) * 1.5;
+  const breathC = Math.sin(Date.now() / 700 + 2) * 1.5;
+
+  const saved = selectedCharacter;
+
+  // Cat sits on right end of table
+  selectedCharacter = 'cat';
+  drawCharacter(tableX + tableW + 25, tableY - 20, breath);
+
+  // Pup on the floor left of table
+  selectedCharacter = 'pup';
+  drawCharacter(tableX - 45, floorY - 15, breathB);
+
+  // Dad stands behind table, left side
+  selectedCharacter = 'dad';
+  drawCharacter(tableX + 40, tableY - 35, breathC);
+
+  // Mom stands behind table, right side
+  selectedCharacter = 'mom';
+  drawCharacter(tableX + tableW - 40, tableY - 35, breath);
+
+  // Sister stands center-left
+  selectedCharacter = 'sister';
+  drawCharacter(tableX + tableW * 0.35, tableY - 25, breathB);
+
+  // Baby peeks up at the table, center-right
+  selectedCharacter = 'baby';
+  drawCharacter(tableX + tableW * 0.65, tableY + 8, breathC);
+
+  selectedCharacter = saved;
+}
+
+function drawAllCharactersOutdoor(bedX, groundY) {
+  const breath = Math.sin(Date.now() / 800) * 1.5;
+  const breathB = Math.sin(Date.now() / 900 + 1) * 1.5;
+  const breathC = Math.sin(Date.now() / 700 + 2) * 1.5;
+
+  const saved = selectedCharacter;
+
+  selectedCharacter = 'dad';
+  drawCharacter(bedX - 55, groundY + 15, breath);
+
+  selectedCharacter = 'mom';
+  drawCharacter(bedX - 20, groundY + 15, breathB);
+
+  selectedCharacter = 'sister';
+  drawCharacter(bedX + 30, groundY + 50, breathC);
+
+  selectedCharacter = 'cat';
+  drawCharacter(bedX - 70, groundY + 40, breath);
+
+  selectedCharacter = 'pup';
+  drawCharacter(bedX + 70, groundY + 50, breathB);
+
+  selectedCharacter = 'baby';
+  drawCharacter(bedX - 30, groundY + 50, breathC);
+
+  selectedCharacter = saved;
+}
+
+// ============ DRAW INDOOR SCENE ============
+function drawIndoor() {
+  const W = canvas.width;
+  const H = canvas.height;
+  const light = getLightLevel(gameTime);
+
+  // Wall
+  const wallGradient = ctx.createLinearGradient(0, 0, 0, H);
+  wallGradient.addColorStop(0, lerpColor('#f5e6d0', '#1a1520', 1 - light));
+  wallGradient.addColorStop(1, lerpColor('#e8d5b8', '#15101a', 1 - light));
+  ctx.fillStyle = wallGradient;
+  ctx.fillRect(0, 0, W, H);
+
+  // Floor
+  const floorY = H * 0.78;
+  ctx.fillStyle = lerpColor('#8B6914', '#2a1f0a', 1 - light);
+  ctx.fillRect(0, floorY, W, H - floorY);
+  // Floor planks
+  ctx.strokeStyle = 'rgba(0,0,0,0.1)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < W; i += 60) {
+    ctx.beginPath(); ctx.moveTo(i, floorY); ctx.lineTo(i, H); ctx.stroke();
+  }
+
+  // Window
+  const winW = Math.min(W * 0.35, 260);
+  const winH = winW * 0.75;
+  const winX = (W - winW) / 2;
+  const winY = H * 0.08;
+  drawWindow(winX, winY, winW, winH);
+
+  // Light beam from window
+  if (light > 0.3) {
+    ctx.save();
+    ctx.globalAlpha = (light - 0.3) * 0.15;
+    ctx.fillStyle = '#f9ca24';
+    ctx.beginPath();
+    ctx.moveTo(winX, winY + winH + 10);
+    ctx.lineTo(winX + winW, winY + winH + 10);
+    ctx.lineTo(winX + winW + 80, floorY + 40);
+    ctx.lineTo(winX - 80, floorY + 40);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Night lamp glow
+  if (light < 0.4) {
+    ctx.save();
+    ctx.globalAlpha = (0.4 - light) * 0.5;
+    const lampX = W * 0.85;
+    const lampY = floorY - 60;
+    const gradient = ctx.createRadialGradient(lampX, lampY, 5, lampX, lampY, 100);
+    gradient.addColorStop(0, 'rgba(255,200,100,0.6)');
+    gradient.addColorStop(1, 'rgba(255,200,100,0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(lampX - 100, lampY - 100, 200, 200);
+    // Lamp base
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#b8860b';
+    ctx.fillRect(lampX - 3, lampY, 6, 60);
+    ctx.fillRect(lampX - 10, lampY + 58, 20, 4);
+    // Shade
+    ctx.fillStyle = '#f5deb3';
+    ctx.beginPath();
+    ctx.moveTo(lampX - 12, lampY - 5); ctx.lineTo(lampX + 12, lampY - 5);
+    ctx.lineTo(lampX + 8, lampY - 20); ctx.lineTo(lampX - 8, lampY - 20);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  // Table
+  const tableY = floorY - 30;
+  const table = drawTable(tableY);
+
+  // Pot slots
+  const slotCount = MAX_POTS;
+  const slotSpacing = table.w / (slotCount + 1);
+
+  for (let i = 0; i < pots.length; i++) {
+    const px = table.x + slotSpacing * (i + 1);
+    const py = tableY - 2;
+    drawPot(px, py - 40, pots[i], selectedPotSlot === i);
+  }
+
+  // Empty slot indicators
+  if (currentTool === 'pot' && pots.length < MAX_POTS) {
+    for (let i = pots.length; i < MAX_POTS; i++) {
+      const px = table.x + slotSpacing * (i + 1);
+      const py = tableY - 42;
+      ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.strokeRect(px - 24, py, 48, 40);
+      ctx.setLineDash([]);
+    }
+  }
+
+  // Draw pot being dragged (on top of everything)
+  if (dragging.active && dragging.potIndex >= 0 && pots[dragging.potIndex]) {
+    drawPot(dragging.currentX, dragging.currentY - 20, pots[dragging.potIndex], true);
+  }
+
+  // All family characters
+  drawAllCharacters(table.x, table.w, tableY, floorY);
+
+  // Wall clock
+  const cl = getClockLayout();
+  drawClock(cl.clockX, cl.clockY, cl.clockR);
+
+  // Door (to go outside)
+  const doorX = W - 50;
+  const doorY = floorY - 90;
+  ctx.fillStyle = lerpColor('#6d4c2a', '#2a1f10', 1 - light);
+  ctx.fillRect(doorX, doorY, 40, 90);
+  ctx.fillStyle = '#b8860b';
+  ctx.beginPath(); ctx.arc(doorX + 32, doorY + 50, 3, 0, Math.PI*2); ctx.fill();
+  // Arrow hint
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.font = '18px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('>', doorX + 20, doorY + 95);
+
+  // Night overlay
+  if (light < 0.5) {
+    ctx.save();
+    ctx.globalAlpha = (0.5 - light) * 0.4;
+    ctx.fillStyle = '#0a0a2e';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+}
+
+// ============ DRAW OUTDOOR SCENE ============
+function drawOutdoor() {
+  const W = canvas.width;
+  const H = canvas.height;
+  const light = getLightLevel(gameTime);
+  const si = season;
+
+  // Sky (full)
+  const skyColor = getSkyColor(gameTime);
+  ctx.fillStyle = skyColor;
+  ctx.fillRect(0, 0, W, H);
+
+  // Sun/Moon
+  if (gameTime >= 0.25 && gameTime <= 0.75) {
+    const sunX = W * ((gameTime - 0.25) / 0.5);
+    const sunNorm = getSunY(gameTime);
+    const sunY = H * 0.3 + sunNorm * H * 0.25;
+    ctx.fillStyle = '#f9ca24';
+    ctx.beginPath(); ctx.arc(sunX, sunY, 25, 0, Math.PI*2); ctx.fill();
+    ctx.save(); ctx.globalAlpha = 0.2;
+    ctx.beginPath(); ctx.arc(sunX, sunY, 40, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  } else {
+    const moonT = gameTime < 0.25 ? (gameTime + 0.25) / 0.5 : (gameTime - 0.75) / 0.5;
+    ctx.fillStyle = '#ecf0f1';
+    ctx.beginPath(); ctx.arc(W * moonT, H * 0.2, 18, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#fff';
+    for (let i = 0; i < 20; i++) {
+      const sx = (i * 97 + 23) % W;
+      const sy = (i * 43 + 11) % (H * 0.35);
+      ctx.beginPath(); ctx.arc(sx, sy, 1.2, 0, Math.PI*2); ctx.fill();
+    }
+  }
+
+  // Clouds
+  if (weather.type !== 'clear') {
+    ctx.save(); ctx.globalAlpha = weather.type === 'rain' ? 0.7 : 0.4;
+    ctx.fillStyle = '#7f8c8d';
+    for (let i = 0; i < 5; i++) {
+      const cx = 60 + i * (W/5);
+      const cy = 40 + (i%2) * 20;
+      ctx.beginPath(); ctx.arc(cx, cy, 30, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx+20, cy-10, 25, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx+35, cy+5, 28, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Rain
+  if (weather.type === 'rain') {
+    ctx.strokeStyle = 'rgba(100,149,237,0.4)';
+    ctx.lineWidth = 1;
+    weather.raindrops.forEach(r => {
+      ctx.beginPath(); ctx.moveTo(r.x, r.y); ctx.lineTo(r.x - 1, r.y + 12); ctx.stroke();
+    });
+  }
+
+  // Ground
+  const groundY = H * 0.6;
+  ctx.fillStyle = SEASON_COLORS.ground[si];
+  ctx.fillRect(0, groundY, W, H - groundY);
+
+  // Grass texture
+  if (si !== 3) {
+    ctx.fillStyle = SEASON_COLORS.leaves[si];
+    for (let i = 0; i < W; i += 12) {
+      ctx.fillRect(i, groundY - 2, 3, 6);
+      ctx.fillRect(i + 6, groundY, 2, 4);
+    }
+  } else {
+    // Snow
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, groundY - 2, W, H - groundY + 2);
+  }
+
+  // Background trees
+  for (let i = 0; i < 6; i++) {
+    const tx = 40 + i * (W/6);
+    const ty = groundY;
+    ctx.fillStyle = '#5d4037';
+    ctx.fillRect(tx - 4, ty - 50, 8, 50);
+    if (si !== 3) {
+      ctx.fillStyle = SEASON_COLORS.tree[si];
+      ctx.beginPath(); ctx.arc(tx, ty - 55, 25, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = SEASON_COLORS.leaves[si];
+      ctx.beginPath(); ctx.arc(tx + 10, ty - 48, 20, 0, Math.PI*2); ctx.fill();
+    } else {
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(tx, ty - 52, 15, 0, Math.PI*2); ctx.fill();
+    }
+  }
+
+  // Raised garden bed
+  const bedW = Math.min(W * 0.6, 450);
+  const bedH = GARDEN_ROWS * 55 + 20;
+  const bedX = (W - bedW) / 2;
+  const bedY = groundY + 20;
+
+  // Bed frame
+  ctx.fillStyle = '#6d4c2a';
+  ctx.fillRect(bedX - 8, bedY - 8, bedW + 16, bedH + 16);
+  ctx.fillStyle = '#8B6914';
+  ctx.fillRect(bedX - 4, bedY - 4, bedW + 8, bedH + 8);
+
+  // Soil
+  ctx.fillStyle = '#3e2723';
+  ctx.fillRect(bedX, bedY, bedW, bedH);
+
+  // Garden grid
+  const cellW = bedW / GARDEN_COLS;
+  const cellH = bedH / GARDEN_ROWS;
+
+  for (let r = 0; r < GARDEN_ROWS; r++) {
+    for (let c = 0; c < GARDEN_COLS; c++) {
+      const cx = bedX + c * cellW + cellW / 2;
+      const cy = bedY + r * cellH + cellH / 2;
+      const idx = r * GARDEN_COLS + c;
+      const plot = gardenBed[idx];
+
+      // Grid lines
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bedX + c * cellW, bedY + r * cellH, cellW, cellH);
+
+      if (plot && plot.flower) {
+        // Watered soil
+        if (plot.watered) {
+          ctx.fillStyle = 'rgba(52,152,219,0.15)';
+          ctx.fillRect(bedX + c * cellW + 2, bedY + r * cellH + 2, cellW - 4, cellH - 4);
+        }
+        drawFlower(cx, cy + 10, plot.flower, plot.growth, false);
+        if (plot.growth >= 3) {
+          drawFlower(cx - 12, cy + 12, plot.flower, plot.growth, false);
+          drawFlower(cx + 12, cy + 11, plot.flower, plot.growth, false);
+        }
+      } else if (currentTool === 'transplant' && selectedPotSlot >= 0 && pots[selectedPotSlot] && pots[selectedPotSlot].growth >= 3) {
+        // Show placement hint
+        ctx.strokeStyle = 'rgba(255,255,100,0.3)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3,3]);
+        ctx.strokeRect(bedX + c * cellW + 4, bedY + r * cellH + 4, cellW - 8, cellH - 8);
+        ctx.setLineDash([]);
+      }
+    }
+  }
+
+  // All family characters outside
+  drawAllCharactersOutdoor(bedX, groundY);
+
+  // Door back inside (left side)
+  ctx.fillStyle = lerpColor('#6d4c2a', '#2a1f10', 1 - light);
+  ctx.fillRect(10, groundY - 70, 35, 70);
+  ctx.fillStyle = '#b8860b';
+  ctx.beginPath(); ctx.arc(38, groundY - 30, 3, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.font = '18px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('<', 28, groundY + 5);
+
+  // Night overlay
+  if (light < 0.5) {
+    ctx.save();
+    ctx.globalAlpha = (0.5 - light) * 0.3;
+    ctx.fillStyle = '#0a0a2e';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+}
+
+// ============ PARTICLES ============
+function drawParticles() {
+  particles.forEach(p => {
+    ctx.save();
+    ctx.globalAlpha = p.life / 50;
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  });
+}
+
+// ============ UPDATE ============
+function update(dt) {
+  // Time advances: full cycle in ~3 minutes (unless user set it manually)
+  if (timeAutoAdvance) {
+    gameTime += dt / 180000;
+    if (gameTime >= 1) gameTime -= 1;
+  }
+
+  // Season timer
+  seasonTimer += dt;
+  if (seasonTimer >= SEASON_DURATION) {
+    season = (season + 1) % 4;
+    seasonTimer = 0;
+  }
+
+  // Weather
+  weather.nextChange -= dt;
+  if (weather.nextChange <= 0) {
+    const roll = Math.random();
+    if (roll < 0.5) weather.type = 'clear';
+    else if (roll < 0.75) weather.type = 'cloudy';
+    else weather.type = 'rain';
+    weather.nextChange = 20000 + Math.random() * 40000;
+  }
+
+  // Rain particles
+  if (weather.type === 'rain') {
+    // Add new drops
+    for (let i = 0; i < 3; i++) {
+      weather.raindrops.push({ x: Math.random() * canvas.width, y: -10, vy: 3 + Math.random() * 2 });
+    }
+    // Update drops
+    weather.raindrops.forEach(r => { r.y += r.vy; });
+    weather.raindrops = weather.raindrops.filter(r => r.y < canvas.height);
+
+    // Rain sound
+    if (Math.random() < 0.02) playRainDrop();
+
+    // Auto-water outdoor plants
+    gardenBed.forEach(p => {
+      if (p && p.flower && !p.watered) {
+        if (Math.random() < 0.0005) {
+          p.watered = true;
+          p.waterLevel = Math.min((p.waterLevel || 0) + 1, 3);
+        }
+      }
+    });
+  } else {
+    weather.raindrops = [];
+  }
+
+  // Grow potted flowers
+  pots.forEach(pot => {
+    if (pot.seed && pot.growth < 3) {
+      const growRate = pot.watered ? 0.0004 : 0.0001;
+      pot.growthProgress = (pot.growthProgress || 0) + dt * growRate;
+      if (pot.growthProgress >= 1) {
+        pot.growth++;
+        pot.growthProgress = 0;
+        pot.watered = false;
+        pot.waterLevel = Math.max(0, pot.waterLevel - 1);
+        if (pot.growth === 3) playBloomSound();
+      }
+    }
+    // Wilting (if not watered for a while and not fully grown)
+    if (pot.seed && pot.growth > 0 && pot.growth < 3 && !pot.watered) {
+      pot.wiltTimer = (pot.wiltTimer || 0) + dt;
+      pot.wilting = pot.wiltTimer > 15000;
+    } else {
+      pot.wiltTimer = 0;
+      pot.wilting = false;
+    }
+    // Water level decreases over time
+    if (pot.waterLevel > 0) {
+      pot.waterDecay = (pot.waterDecay || 0) + dt;
+      if (pot.waterDecay > 10000) {
+        pot.waterLevel = Math.max(0, pot.waterLevel - 1);
+        pot.waterDecay = 0;
+        if (pot.waterLevel === 0) pot.watered = false;
+      }
+    }
+  });
+
+  // Grow outdoor flowers
+  gardenBed.forEach(p => {
+    if (p && p.flower && p.growth < 3) {
+      const growRate = p.watered ? 0.0003 : 0.00008;
+      p.growthProgress = (p.growthProgress || 0) + dt * growRate;
+      if (p.growthProgress >= 1) {
+        p.growth++;
+        p.growthProgress = 0;
+        p.watered = false;
+        if (p.growth === 3) playBloomSound();
+      }
+    }
+  });
+
+  // Update particles
+  particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.life--; });
+  particles = particles.filter(p => p.life > 0);
+
+  // UI updates
+  document.getElementById('info-time').textContent = getTimeOfDayName(gameTime);
+  document.getElementById('info-season').textContent = SEASONS[season];
+  document.getElementById('info-weather').textContent = weather.type === 'clear' ? 'Clear' : weather.type === 'cloudy' ? 'Cloudy' : 'Rainy';
+}
+
+// ============ DRAW ============
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (currentScene === 'indoor') {
+    drawIndoor();
+  } else {
+    drawOutdoor();
+  }
+
+  drawParticles();
+}
+
+// ============ GAME LOOP ============
+let lastTime = 0;
+function gameLoop(timestamp) {
+  const dt = lastTime ? timestamp - lastTime : 16;
+  lastTime = timestamp;
+  update(dt);
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+requestAnimationFrame(gameLoop);
+
+// ============ UI FUNCTIONS ============
+function setTool(tool) {
+  if (currentTool === tool) { currentTool = null; } else { currentTool = tool; }
+  document.querySelectorAll('#bottom-bar .btn').forEach(b => b.classList.remove('active'));
+  if (currentTool) {
+    const btnId = 'btn-' + (currentTool === 'potStyle' ? 'pot-style' : currentTool);
+    const el = document.getElementById(btnId);
+    if (el) el.classList.add('active');
+  }
+  closeSelector();
+
+  // If tool is 'pot', add a pot immediately
+  if (currentTool === 'pot' && pots.length < MAX_POTS) {
+    pots.push({ style: selectedPotStyle, seed: null, growth: 0, watered: false, waterLevel: 0, growthProgress: 0, wilting: false, wiltTimer: 0, waterDecay: 0 });
+    playPlantSound();
+    currentTool = null;
+    document.querySelectorAll('#bottom-bar .btn').forEach(b => b.classList.remove('active'));
+  }
+}
+
+function toggleScene() {
+  ensureAudio();
+  currentScene = currentScene === 'indoor' ? 'outdoor' : 'indoor';
+  document.getElementById('btn-scene').textContent = currentScene === 'indoor' ? 'Go Outside' : 'Go Inside';
+  closeSelector();
+}
+
+function openSelector(type) {
+  ensureAudio();
+  const panel = document.getElementById('selector-panel');
+
+  if (currentSelectorType === type) {
+    closeSelector();
+    return;
+  }
+  currentSelectorType = type;
+  panel.innerHTML = '';
+  panel.style.display = 'flex';
+
+  let items = {};
+  let current = '';
+
+  switch(type) {
+    case 'seed':
+      items = FLOWERS;
+      current = selectedSeed;
+      currentTool = 'seed';
+      break;
+    case 'character':
+      items = CHARACTERS;
+      current = selectedCharacter;
+      break;
+    case 'table':
+      items = TABLE_STYLES;
+      current = selectedTableStyle;
+      break;
+    case 'potStyle':
+      items = POT_STYLES;
+      current = selectedPotStyle;
+      break;
+  }
+
+  for (const [key, val] of Object.entries(items)) {
+    const btn = document.createElement('div');
+    btn.className = 'selector-btn' + (key === current ? ' selected' : '');
+    btn.innerHTML = (val.emoji || '') + ' ' + val.name;
+    btn.onclick = () => {
+      ensureAudio();
+      switch(type) {
+        case 'seed': selectedSeed = key; break;
+        case 'character': selectedCharacter = key; break;
+        case 'table': selectedTableStyle = key; break;
+        case 'potStyle':
+          selectedPotStyle = key;
+          // Also update selected pot's style if one is selected
+          if (selectedPotSlot >= 0 && pots[selectedPotSlot]) {
+            pots[selectedPotSlot].style = key;
+          }
+          break;
+      }
+      openSelector(type); // refresh
+      playPickSound();
+    };
+    panel.appendChild(btn);
+  }
+}
+
+function closeSelector() {
+  currentSelectorType = null;
+  document.getElementById('selector-panel').style.display = 'none';
+}
+
+// ============ CLICK/TAP HANDLING ============
+function getTableLayout() {
+  const W = canvas.width;
+  const H = canvas.height;
+  const floorY = H * 0.78;
+  const tableY = floorY - 30;
+  const tableW = Math.min(W * 0.85, 700);
+  const tableX = (W - tableW) / 2;
+  const slotSpacing = tableW / (MAX_POTS + 1);
+  return { tableX, tableY, tableW, slotSpacing };
+}
+
+function getGardenLayout() {
+  const W = canvas.width;
+  const H = canvas.height;
+  const groundY = H * 0.6;
+  const bedW = Math.min(W * 0.6, 450);
+  const bedH = GARDEN_ROWS * 55 + 20;
+  const bedX = (W - bedW) / 2;
+  const bedY = groundY + 20;
+  const cellW = bedW / GARDEN_COLS;
+  const cellH = bedH / GARDEN_ROWS;
+  return { bedX, bedY, bedW, bedH, cellW, cellH };
+}
+
+// ============ MOUSE/TOUCH DRAG HANDLING ============
+function getPointerPos(e) {
+  if (e.touches) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  return { x: e.clientX, y: e.clientY };
+}
+
+function handlePointerDown(e) {
+  ensureAudio();
+  const pos = getPointerPos(e);
+  const x = pos.x, y = pos.y;
+
+  if (currentScene === 'indoor') {
+    // Check clock drag
+    const cl = getClockLayout();
+    const cdx = x - cl.clockX, cdy = y - cl.clockY;
+    if (Math.sqrt(cdx*cdx + cdy*cdy) < cl.clockR + 10) {
+      clockDragging = true;
+      timeAutoAdvance = false;
+      e.preventDefault();
+      return;
+    }
+
+    // Check pot drag (only when no tool or selecting)
+    if (!currentTool || currentTool === 'seed') {
+      const layout = getTableLayout();
+      for (let i = 0; i < pots.length; i++) {
+        const px = layout.tableX + layout.slotSpacing * (i + 1);
+        const py = layout.tableY - 42;
+        if (x > px - 28 && x < px + 28 && y > py - 10 && y < py + 45) {
+          dragging.active = true;
+          dragging.potIndex = i;
+          dragging.startX = x;
+          dragging.startY = y;
+          dragging.currentX = x;
+          dragging.currentY = y;
+          dragging.moved = false;
+          e.preventDefault();
+          return;
+        }
+      }
+    }
+  }
+}
+
+function handlePointerMove(e) {
+  if (clockDragging) {
+    e.preventDefault();
+    const pos = getPointerPos(e);
+    const cl = getClockLayout();
+    const angle = Math.atan2(pos.y - cl.clockY, pos.x - cl.clockX) + Math.PI / 2;
+    gameTime = ((angle / (Math.PI * 2)) + 1) % 1;
+    return;
+  }
+  if (dragging.active) {
+    e.preventDefault();
+    const pos = getPointerPos(e);
+    dragging.currentX = pos.x;
+    dragging.currentY = pos.y;
+    const dx = pos.x - dragging.startX;
+    const dy = pos.y - dragging.startY;
+    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) dragging.moved = true;
+    return;
+  }
+}
+
+function handlePointerUp(e) {
+  if (clockDragging) {
+    clockDragging = false;
+    // Resume auto-advance after 5 seconds
+    setTimeout(() => { timeAutoAdvance = true; }, 5000);
+    return;
+  }
+  if (dragging.active) {
+    if (dragging.moved) {
+      // Find which slot the pot was dropped on
+      const layout = getTableLayout();
+      let targetSlot = -1;
+      for (let i = 0; i <= pots.length && i < MAX_POTS; i++) {
+        const sx = layout.tableX + layout.slotSpacing * (i + 1);
+        if (Math.abs(dragging.currentX - sx) < 35) {
+          targetSlot = i;
+          break;
+        }
+      }
+      if (targetSlot >= 0 && targetSlot !== dragging.potIndex && targetSlot < pots.length) {
+        // Swap pots
+        const temp = pots[dragging.potIndex];
+        pots[dragging.potIndex] = pots[targetSlot];
+        pots[targetSlot] = temp;
+        // Update selectedPotSlot if needed
+        if (selectedPotSlot === dragging.potIndex) selectedPotSlot = targetSlot;
+        else if (selectedPotSlot === targetSlot) selectedPotSlot = dragging.potIndex;
+        playPickSound();
+      }
+    } else {
+      // It was a click, not a drag
+      handlePotClick(dragging.potIndex);
+    }
+    dragging.active = false;
+    dragging.potIndex = -1;
+    return;
+  }
+
+  // Regular click handling
+  const pos = e.changedTouches ? { x: e.changedTouches[0].clientX, y: e.changedTouches[0].clientY } : { x: e.clientX, y: e.clientY };
+  const x = pos.x, y = pos.y;
+
+  if (currentScene === 'indoor') {
+    const layout = getTableLayout();
+    const W = canvas.width;
+    const H = canvas.height;
+    const floorY = H * 0.78;
+
+    // Check door click
+    if (x > W - 55 && x < W - 10 && y > floorY - 95 && y < floorY) {
+      toggleScene();
+      return;
+    }
+
+    // Check pot clicks (for tools)
+    if (currentTool) {
+      for (let i = 0; i < pots.length; i++) {
+        const px = layout.tableX + layout.slotSpacing * (i + 1);
+        const py = layout.tableY - 42;
+        if (x > px - 28 && x < px + 28 && y > py - 10 && y < py + 45) {
+          handlePotClick(i);
+          return;
+        }
+      }
+    }
+
+    // Check empty slot click (for adding pot)
+    if (currentTool === 'pot' && pots.length < MAX_POTS) {
+      pots.push({ style: selectedPotStyle, seed: null, growth: 0, watered: false, waterLevel: 0, growthProgress: 0, wilting: false, wiltTimer: 0, waterDecay: 0 });
+      playPlantSound();
+      return;
+    }
+  } else {
+    // Outdoor
+    const layout = getGardenLayout();
+
+    // Check door click
+    if (x > 5 && x < 50 && y > canvas.height * 0.6 - 75 && y < canvas.height * 0.6 + 5) {
+      toggleScene();
+      return;
+    }
+
+    // Check garden bed clicks
+    if (x >= layout.bedX && x <= layout.bedX + layout.bedW &&
+        y >= layout.bedY && y <= layout.bedY + layout.bedH) {
+      const col = Math.floor((x - layout.bedX) / layout.cellW);
+      const row = Math.floor((y - layout.bedY) / layout.cellH);
+      const idx = row * GARDEN_COLS + col;
+      handleGardenClick(idx);
+      return;
+    }
+  }
+}
+
+canvas.addEventListener('mousedown', handlePointerDown);
+canvas.addEventListener('mousemove', handlePointerMove);
+canvas.addEventListener('mouseup', handlePointerUp);
+canvas.addEventListener('touchstart', handlePointerDown, { passive: false });
+canvas.addEventListener('touchmove', handlePointerMove, { passive: false });
+canvas.addEventListener('touchend', handlePointerUp, { passive: false });
+
+function handlePotClick(index) {
+  const pot = pots[index];
+
+  if (currentTool === 'water') {
+    if (pot.seed) {
+      pot.watered = true;
+      pot.waterLevel = Math.min(pot.waterLevel + 1, 3);
+      pot.wiltTimer = 0;
+      pot.wilting = false;
+      const layout = getTableLayout();
+      const px = layout.tableX + layout.slotSpacing * (index + 1);
+      addParticles(px, layout.tableY - 50, '#3498db', 6, -1);
+      playWaterSound();
+    }
+  } else if (currentTool === 'seed') {
+    if (!pot.seed) {
+      pot.seed = selectedSeed;
+      pot.growth = 0;
+      pot.growthProgress = 0;
+      const layout = getTableLayout();
+      const px = layout.tableX + layout.slotSpacing * (index + 1);
+      addParticles(px, layout.tableY - 30, '#8B4513', 4, 0);
+      playPlantSound();
+    }
+  } else if (currentTool === 'transplant') {
+    if (pot.seed && pot.growth >= 3) {
+      selectedPotSlot = index;
+      currentScene = 'outdoor';
+      document.getElementById('btn-scene').textContent = 'Go Inside';
+    }
+  } else if (currentTool === 'remove') {
+    pots.splice(index, 1);
+    if (selectedPotSlot >= pots.length) selectedPotSlot = -1;
+    playPickSound();
+  } else {
+    selectedPotSlot = index;
+  }
+}
+
+function handleGardenClick(index) {
+  // Ensure gardenBed array is big enough
+  while (gardenBed.length <= index) gardenBed.push(null);
+
+  if (currentTool === 'transplant' && selectedPotSlot >= 0 && pots[selectedPotSlot]) {
+    const pot = pots[selectedPotSlot];
+    if (pot.growth >= 3 && !gardenBed[index]) {
+      gardenBed[index] = { flower: pot.seed, growth: pot.growth, watered: false, waterLevel: 0, growthProgress: 0 };
+      // Clear pot
+      pot.seed = null;
+      pot.growth = 0;
+      pot.growthProgress = 0;
+      pot.watered = false;
+      pot.waterLevel = 0;
+      selectedPotSlot = -1;
+      currentTool = null;
+      document.querySelectorAll('#bottom-bar .btn').forEach(b => b.classList.remove('active'));
+      playPlantSound();
+      const layout = getGardenLayout();
+      const col = index % GARDEN_COLS;
+      const row = Math.floor(index / GARDEN_COLS);
+      addParticles(layout.bedX + col * layout.cellW + layout.cellW/2, layout.bedY + row * layout.cellH + layout.cellH/2, '#27ae60', 8, -1);
+    }
+  } else if (currentTool === 'water' && gardenBed[index] && gardenBed[index].flower) {
+    gardenBed[index].watered = true;
+    gardenBed[index].waterLevel = Math.min((gardenBed[index].waterLevel || 0) + 1, 3);
+    playWaterSound();
+    const layout = getGardenLayout();
+    const col = index % GARDEN_COLS;
+    const row = Math.floor(index / GARDEN_COLS);
+    addParticles(layout.bedX + col * layout.cellW + layout.cellW/2, layout.bedY + row * layout.cellH + layout.cellH/2, '#3498db', 6, -1);
+  } else if (currentTool === 'remove' && gardenBed[index]) {
+    gardenBed[index] = null;
+    playPickSound();
+  }
+}
+
+// Keyboard shortcuts
+window.addEventListener('keydown', (e) => {
+  ensureAudio();
+  if (e.key === '1') setTool('pot');
+  if (e.key === '2') openSelector('seed');
+  if (e.key === '3') setTool('water');
+  if (e.key === '4') setTool('transplant');
+  if (e.key === '5') setTool('remove');
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') toggleScene();
+});
+</script>
+</body>
+</html>
